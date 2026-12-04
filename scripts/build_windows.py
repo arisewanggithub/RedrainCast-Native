@@ -1,4 +1,4 @@
-"""Build a minimal FFmpeg Windows decoder runtime for RedrainCast."""
+"""Build a minimal FFmpeg Windows runtime for RedrainCast."""
 
 import argparse
 import hashlib
@@ -17,11 +17,15 @@ SPEC = json.loads((ROOT / "windows.json").read_text(encoding="utf-8"))
 REQUIRED_CONFIG = (
     "CONFIG_AVCODEC", "CONFIG_AVUTIL", "CONFIG_SWRESAMPLE",
     "CONFIG_H264_DECODER", "CONFIG_HEVC_DECODER", "CONFIG_AAC_DECODER",
-    "CONFIG_OPUS_DECODER", "CONFIG_D3D11VA",
+    "CONFIG_OPUS_DECODER", "CONFIG_AAC_ENCODER", "CONFIG_LIBOPUS_ENCODER",
+    "CONFIG_D3D11VA", "CONFIG_LIBOPUS",
     "CONFIG_H264_D3D11VA_HWACCEL", "CONFIG_H264_D3D11VA2_HWACCEL",
     "CONFIG_HEVC_D3D11VA_HWACCEL", "CONFIG_HEVC_D3D11VA2_HWACCEL",
 )
-REQUIRED_LIBRARY_CONFIG = ("CONFIG_AVCODEC", "CONFIG_AVUTIL", "CONFIG_SWRESAMPLE", "CONFIG_D3D11VA")
+REQUIRED_LIBRARY_CONFIG = (
+    "CONFIG_AVCODEC", "CONFIG_AVUTIL", "CONFIG_SWRESAMPLE", "CONFIG_D3D11VA",
+    "CONFIG_LIBOPUS",
+)
 REQUIRED_COMPONENT_CONFIG = tuple(name for name in REQUIRED_CONFIG if name not in REQUIRED_LIBRARY_CONFIG)
 FORBIDDEN_CONFIG = (
     "CONFIG_GPL", "CONFIG_NONFREE", "CONFIG_VERSION3", "CONFIG_AVFORMAT",
@@ -58,9 +62,9 @@ def verify_config(config, components):
         require(f"#define {name} 1" in config, f"Required FFmpeg component disabled: {name}")
     for name in FORBIDDEN_CONFIG:
         require(f"#define {name} 0" in config, f"Unexpected FFmpeg component enabled: {name}")
-    enabled = set(re.findall(r"^#define (CONFIG_\w+_(?:DECODER|HWACCEL)) 1$", components, re.MULTILINE))
+    enabled = set(re.findall(r"^#define (CONFIG_\w+_(?:DECODER|ENCODER|HWACCEL)) 1$", components, re.MULTILINE))
     expected = set(REQUIRED_COMPONENT_CONFIG)
-    require(enabled == expected, f"Unexpected decoder/hardware components: {sorted(enabled)}")
+    require(enabled == expected, f"Unexpected codec/hardware components: {sorted(enabled)}")
 
 
 def verify_dll_dependencies(output, filename):
@@ -97,11 +101,21 @@ def build(architecture, work):
     with tarfile.open(source_archive) as archive:
         archive.extractall(work, filter="data")
 
+    opus_archive = work / f"opus-{SPEC['opus_version']}.tar.gz"
+    urllib.request.urlretrieve(SPEC["opus_source_url"], opus_archive)
+    require(sha256(opus_archive) == SPEC["opus_source_sha256"], "Opus source SHA256 mismatch")
+    with tarfile.open(opus_archive) as archive:
+        archive.extractall(work, filter="data")
+
     source = work / f"ffmpeg-{SPEC['source_version']}"
+    opus_source = work / f"opus-{SPEC['opus_version']}"
+    opus_build = work / "opus-build"
+    opus_prefix = work / "opus-install"
     build_dir = work / "build"
     prefix = work / "install"
     stage = work / "stage" / architecture
     build_dir.mkdir()
+    opus_build.mkdir()
     tools = Path(target["prefix"]) / "bin"
     cc = tools / target["compiler"]
     flags = [
@@ -126,6 +140,25 @@ def build(architecture, work):
             env[key] = os.environ[key]
     Path(env["HOME"]).mkdir()
     Path(env["TMPDIR"]).mkdir()
+    opus_env = dict(env)
+    opus_env.update({
+        "CC": str(cc), "AR": str(tools / target["ar"]),
+        "RANLIB": str(tools / target["ranlib"]), "CFLAGS": "-O2",
+    })
+    opus_source_msys = run_msys(["cygpath", "-u", opus_source], cwd=opus_build, env=env,
+                                capture_output=True, text=True).stdout.strip()
+    opus_prefix_msys = run_msys(["cygpath", "-u", opus_prefix], cwd=opus_build, env=env,
+                                capture_output=True, text=True).stdout.strip()
+    opus_flags = [
+        *SPEC["opus_configure_flags"], *target["opus_configure_flags"], f"--host={target['host']}",
+        f"--prefix={opus_prefix_msys}",
+    ]
+    run(["sh", f"{opus_source_msys}/configure", *opus_flags], cwd=opus_build, env=opus_env)
+    run(["make", f"-j{max(2, os.cpu_count() or 2)}"], cwd=opus_build, env=opus_env)
+    run(["make", "install"], cwd=opus_build, env=opus_env)
+    require((opus_prefix / "lib" / "libopus.a").is_file(), "Missing static Opus library")
+    env["PKG_CONFIG_LIBDIR"] = str(opus_prefix / "lib" / "pkgconfig")
+    flags.extend([f"--pkg-config={tools / 'pkg-config'}", "--pkg-config-flags=--static"])
     run(["sh", source / "configure", *flags], cwd=build_dir, env=env)
     config = (build_dir / "config.h").read_text(encoding="utf-8")
     components = (build_dir / "config_components.h").read_text(encoding="utf-8")
@@ -144,6 +177,7 @@ def build(architecture, work):
         shutil.copy2(dll, stage / name)
     shutil.copy2(source / "COPYING.LGPLv2.1", stage / "FFmpeg-LICENSE.txt")
     shutil.copy2(source / "CREDITS", stage / "FFmpeg-CREDITS.txt")
+    shutil.copy2(opus_source / "COPYING", stage / "Opus-LICENSE.txt")
     shutil.copy2(build_dir / "config.h", stage / "config.h")
     shutil.copy2(build_dir / "config_components.h", stage / "config_components.h")
 
@@ -163,6 +197,10 @@ def build(architecture, work):
         "msystem": target["msystem"],
         "source_version": SPEC["source_version"],
         "source_sha256": SPEC["source_sha256"],
+        "opus_version": SPEC["opus_version"],
+        "opus_source_sha256": SPEC["opus_source_sha256"],
+        "opus_configure_arguments": opus_flags,
+        "opus_license_sha256": sha256(stage / "Opus-LICENSE.txt"),
         "build_commit": os.environ.get("GITHUB_SHA", "local"),
         "compiler_version": run_msys([cc, "--version"], cwd=build_dir, env=env,
                                      capture_output=True, text=True).stdout.splitlines()[0],

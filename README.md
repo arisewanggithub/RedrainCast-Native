@@ -2,7 +2,8 @@
 
 Public build materials for **FFmpeg 7.1.3**. The Android package builds
 unmodified upstream PCM utilities; the separate Windows runtime builds a
-minimal decoder feature set from the same upstream source. The Android AAR
+minimal codec feature set from the same upstream source, with libopus linked
+into FFmpeg. The Android AAR
 contains no application code, JNI implementation, Java, Kotlin, codec, network
 support, DEX, or runtime fallback. Its small C smoke test is only a build-time
 linker probe and is not shipped in the AAR.
@@ -10,22 +11,22 @@ linker probe and is not shipped in the AAR.
 ## Immutable package contract
 
 The next native package revision is published as one immutable release
-containing both Android and Windows assets. The existing platform-specific
-`r1` releases remain available as historical immutable releases.
+containing both Android and Windows assets. Previous releases remain available
+as historical immutable releases.
 
 | Property | Value |
 |---|---|
-| Unified release tag | `redraincast-ffmpeg-7.1.3-r2` |
-| Android asset / Gradle version | `ffmpeg-pcm-android-7.1.3-r2.aar` / `7.1.3-r2` |
+| Unified release tag | `redraincast-ffmpeg-7.1.3-r3` |
+| Android asset / Gradle version | `ffmpeg-pcm-android-7.1.3-r3.aar` / `7.1.3-r3` |
 | Prefab package / schema | `redrain_ffmpeg` / `2` |
-| Prefab numeric version | `7.1.3.2` (schema requires a CMake-compatible numeric version) |
+| Prefab numeric version | `7.1.3.3` (schema requires a CMake-compatible numeric version) |
 | Targets | `redrain_ffmpeg::swresample`, `redrain_ffmpeg::avutil` |
 | ABIs | `arm64-v8a`, `armeabi-v7a`, `x86_64` |
 | Minimum Android API / NDK | `30` / `27.2.12479018` (Prefab major `27`) |
 | Linkage / STL | static PIC / none |
 | FFmpeg source SHA256 | `f0bf043299db9e3caacb435a712fc541fbb07df613c4b893e8b77e67baf3adbe` |
 
-The release also contains the Windows ARM64 and x64 decoder/audio ZIPs,
+The release also contains the Windows ARM64 and x64 codec/audio ZIPs,
 platform-specific build materials, provenance and a combined `SHA256SUMS`.
 The shared release tag is only the container; Android and Windows keep their
 own asset names and package contracts.
@@ -63,7 +64,7 @@ android {
     buildFeatures { prefab = true }
 }
 dependencies {
-    implementation("dev.redraincast.native:ffmpeg-pcm-android:7.1.3-r2@aar")
+    implementation("dev.redraincast.native:ffmpeg-pcm-android:7.1.3-r3@aar")
 }
 ```
 
@@ -157,12 +158,19 @@ Archive contents are deterministic for identical build inputs; runner/compiler
 changes can affect rebuilt binary bytes, so pin/retain the recorded toolchain
 and use the released checksums as the artifact identity.
 
-## Minimal Windows decoder runtime
+## Minimal Windows codec runtime
 
 [`windows.json`](windows.json) separately defines the Windows shared-library
 build. It uses the same checksum-pinned FFmpeg 7.1.3 source but disables all
-features by default and enables only H.264, HEVC, AAC and Opus decoders,
-resampling, and D3D11VA H.264/HEVC hardware configurations. GPL, nonfree,
+features by default and enables H.264, HEVC, AAC and Opus decoders, AAC and
+libopus encoders, resampling, and D3D11VA H.264/HEVC hardware configurations.
+The libopus 1.5.2 source is checksum-pinned and built as a static library into
+FFmpeg's shared `avcodec-61.dll`; there is no separate libopus runtime DLL.
+Opus runtime CPU detection is disabled for Windows ARM64 because its 1.5.2
+autotools implementation lacks that platform's detection method; baseline
+ARM64 optimizations remain available without requiring optional CPU features.
+The release includes the Opus source and license alongside FFmpeg's build
+materials and provenance. GPL, nonfree,
 version3, format/demuxer, filter, network and program support remain disabled.
 The ARM64 and x64 builds preserve the FFmpeg 7.1 ABI consumed by
 `FFmpeg.AutoGen` 7.1.1.
@@ -170,10 +178,10 @@ The manually dispatched
 [unified release workflow](.github/workflows/release.yml) builds and validates
 the Android package and both Windows architectures, then publishes all
 platform assets together in one public immutable release. It does not create a
-draft. Android Prefab/CMake consumer validation and Windows decoder/ABI smoke
-tests run before publication. The release includes the matching FFmpeg source,
-build materials, generated configuration, LGPL notices, provenance and
-combined checksums. The Windows `r1` asset also passed the receiver synthetic
+draft. Android Prefab/CMake consumer validation and Windows codec/ABI smoke
+tests, including AAC and Opus encode/decode, run before publication. The
+release includes matching sources, build materials, generated configuration,
+license notices, provenance and combined checksums. The Windows `r1` asset also passed the receiver synthetic
 H.264 self-test; this did not include a physical-device cast.
 
 Platform asset names and package versions remain independent; only the release
@@ -181,7 +189,7 @@ tag is shared. The Android Maven/Ivy artifact coordinate remains
 `ffmpeg-pcm-android`.
 
 For a local build, use MSYS2 `CLANGARM64` with the ARM64 toolchain or `MINGW64`
-with the x64 toolchain, plus `make`, `nasm` and `python`; run
+with the x64 toolchain, plus `make`, `nasm`, `python` and the target's `pkgconf`; run
 `python scripts/build_windows.py arm64` or `python scripts/build_windows.py x64`
 from the repository root. The script refuses a mismatched MSYS2 environment or
 an existing build directory. Run `python -m unittest discover -s tests -v`
@@ -191,6 +199,8 @@ before changing the build contract or release workflow.
 
 Original packager materials are [MIT](LICENSE). FFmpeg retains its upstream
 copyright/author notices and **LGPL-2.1-or-later** terms; it is not relicensed.
+The Windows runtime also includes libopus under its upstream BSD-style
+license; its copyright notice and license accompany each Windows package.
 GPL, nonfree and version3 are explicitly disabled and checked in `config.h`.
 See [NOTICE](NOTICE) and the accompanying full upstream source and licenses.
 Applications statically linking these libraries must separately meet their

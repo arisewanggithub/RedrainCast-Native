@@ -12,7 +12,7 @@ from build_windows import REQUIRED_CONFIG, SPEC, sha256, verify_config
 
 DLLS = set(SPEC["dlls"])
 FILES = DLLS | {
-    "FFmpeg-LICENSE.txt", "FFmpeg-CREDITS.txt", "config.h",
+    "FFmpeg-LICENSE.txt", "FFmpeg-CREDITS.txt", "Opus-LICENSE.txt", "config.h",
     "config_components.h", "manifest.json",
 }
 
@@ -58,6 +58,9 @@ def assemble(staging, output):
                 and manifest["architecture"] == architecture
                 and manifest["pe_machine"] == target["machine"]
                 and manifest["source_sha256"] == SPEC["source_sha256"]
+                and manifest["opus_version"] == SPEC["opus_version"]
+                and manifest["opus_source_sha256"] == SPEC["opus_source_sha256"]
+                and manifest["opus_license_sha256"] == sha256(directory / "Opus-LICENSE.txt")
                 and manifest["components"] == list(REQUIRED_CONFIG)
                 and set(manifest["dlls"]) == DLLS,
                 f"Build provenance mismatch: {architecture}")

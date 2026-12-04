@@ -19,6 +19,7 @@ def config_text():
         "CONFIG_AVUTIL": 1,
         "CONFIG_SWRESAMPLE": 1,
         "CONFIG_D3D11VA": 1,
+        "CONFIG_LIBOPUS": 1,
         "CONFIG_GPL": 0,
         "CONFIG_NONFREE": 0,
         "CONFIG_VERSION3": 0,
@@ -44,12 +45,18 @@ class WindowsBuildTests(unittest.TestCase):
         flags = build_windows.SPEC["configure_flags"]
         self.assertEqual(build_windows.SPEC["artifact"], "redraincast-ffmpeg-windows-decoders")
         self.assertEqual(build_windows.SPEC["tag"],
-                         "redraincast-ffmpeg-7.1.3-r2")
+                         "redraincast-ffmpeg-7.1.3-r3")
         self.assertIn("--disable-everything", flags)
         self.assertIn("--enable-decoder=h264", flags)
         self.assertIn("--enable-decoder=hevc", flags)
         self.assertIn("--enable-decoder=aac", flags)
         self.assertIn("--enable-decoder=opus", flags)
+        self.assertIn("--enable-libopus", flags)
+        self.assertIn("--enable-encoder=aac", flags)
+        self.assertIn("--enable-encoder=libopus", flags)
+        self.assertIn("--disable-shared", build_windows.SPEC["opus_configure_flags"])
+        self.assertIn("--disable-rtcd",
+                      build_windows.SPEC["architectures"]["arm64"]["opus_configure_flags"])
         self.assertIn("--enable-d3d11va", flags)
         self.assertIn("--disable-avformat", flags)
         self.assertIn("--disable-avfilter", flags)
@@ -61,13 +68,23 @@ class WindowsBuildTests(unittest.TestCase):
         for architecture, target in build_windows.SPEC["architectures"].items():
             self.assertEqual(target["machine"], 0xAA64 if architecture == "arm64" else 0x8664)
 
-    def test_config_accepts_only_required_decoder_and_hwaccel_components(self):
+    def test_config_accepts_only_required_codec_and_hwaccel_components(self):
         expected = sorted(name for name in build_windows.REQUIRED_CONFIG
-                          if name.endswith(("_DECODER", "_HWACCEL")))
+                          if name.endswith(("_DECODER", "_ENCODER", "_HWACCEL")))
         build_windows.verify_config(config_text(), components_text(expected))
-        with self.assertRaisesRegex(ValueError, "Unexpected decoder/hardware"):
+        with self.assertRaisesRegex(ValueError, "Unexpected codec/hardware"):
             build_windows.verify_config(config_text(),
                                          components_text(expected + ["CONFIG_VP9_DECODER"]))
+        with self.assertRaisesRegex(ValueError, "Unexpected codec/hardware"):
+            build_windows.verify_config(config_text(),
+                                         components_text(expected + ["CONFIG_OPUS_ENCODER"]))
+        with self.assertRaisesRegex(ValueError, "Unexpected codec/hardware"):
+            build_windows.verify_config(config_text(),
+                                         components_text([n for n in expected if n != "CONFIG_LIBOPUS_ENCODER"]))
+        with self.assertRaisesRegex(ValueError, "Required FFmpeg component disabled: CONFIG_LIBOPUS"):
+            build_windows.verify_config(config_text().replace("#define CONFIG_LIBOPUS 1",
+                                                              "#define CONFIG_LIBOPUS 0"),
+                                         components_text(expected))
 
     def test_only_system_and_bundled_ffmpeg_dll_imports_are_accepted(self):
         output = "DLL Name: avutil-59.dll\n DLL Name: KERNEL32.dll\n DLL Name: api-ms-win-core-synch-l1-2-0.dll"
@@ -111,10 +128,11 @@ class WindowsBuildTests(unittest.TestCase):
                 for name, contents in {
                     "FFmpeg-LICENSE.txt": "LGPL",
                     "FFmpeg-CREDITS.txt": "credits",
+                    "Opus-LICENSE.txt": "Opus license fixture",
                     "config.h": config_text(),
                     "config_components.h": components_text([
                         name for name in build_windows.REQUIRED_CONFIG
-                        if name.endswith(("_DECODER", "_HWACCEL"))
+                        if name.endswith(("_DECODER", "_ENCODER", "_HWACCEL"))
                     ]),
                 }.items():
                     (directory / name).write_text(contents, encoding="utf-8")
@@ -124,6 +142,9 @@ class WindowsBuildTests(unittest.TestCase):
                     "architecture": architecture,
                     "pe_machine": target["machine"],
                     "source_sha256": build_windows.SPEC["source_sha256"],
+                    "opus_version": build_windows.SPEC["opus_version"],
+                    "opus_source_sha256": build_windows.SPEC["opus_source_sha256"],
+                    "opus_license_sha256": build_windows.sha256(directory / "Opus-LICENSE.txt"),
                     "build_commit": "a" * 40,
                     "components": list(build_windows.REQUIRED_CONFIG),
                     "dlls": dll_hashes,
@@ -136,6 +157,9 @@ class WindowsBuildTests(unittest.TestCase):
                              [path.read_bytes() for path in second])
             with zipfile.ZipFile(first[0]) as archive:
                 self.assertEqual(set(archive.namelist()), package_windows.FILES)
+            (stage / "arm64" / "Opus-LICENSE.txt").write_text("tampered")
+            with self.assertRaisesRegex(ValueError, "provenance mismatch"):
+                package_windows.assemble(stage, root / "tampered")
 
 
 if __name__ == "__main__":
