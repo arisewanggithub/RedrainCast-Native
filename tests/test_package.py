@@ -455,14 +455,16 @@ class BuildInputTests(unittest.TestCase):
 
     def test_installed_header_shadow_is_not_accepted(self):
         source, prefix, build = self.root / "source", self.root / "prefix", self.root / "build"
-        names = ["version.h", *[f"fixture{i}.h" for i in range(98)], "avconfig.h"]
+        names = ["version.h", "ffversion.h", *[f"fixture{i}.h" for i in range(97)], "avconfig.h"]
         for name in names:
-            original = (build if name == "avconfig.h" else source) / "libavutil" / name
+            original = (build if name in ("avconfig.h", "ffversion.h") else source) / "libavutil" / name
             installed = prefix / "include/libavutil" / name
             original.parent.mkdir(parents=True, exist_ok=True)
             installed.parent.mkdir(parents=True, exist_ok=True)
             original.write_bytes(b"actual source or generated header")
             installed.write_bytes(original.read_bytes())
+        (source / "libavutil/ffversion.h").write_bytes(b"stale archived version")
+        (build / "libavutil/version.h").write_bytes(b"non-generated build shadow")
         builder.verify_installed_headers(prefix, source, build)
         (prefix / "include/libavutil/version.h").write_bytes(b"shadow")
         with self.assertRaisesRegex(ValueError, "differs from actual"):

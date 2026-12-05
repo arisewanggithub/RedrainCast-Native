@@ -165,7 +165,8 @@ def verify_installed_headers(prefix, source, build):
     require(len(headers) == 100, "Incomplete or extra installed public headers")
     for header in headers:
         relative = Path(header.parent.name) / header.name
-        original = (build if relative == Path("libavutil/avconfig.h") else source) / relative
+        original = (build if relative in (Path("libavutil/avconfig.h"),
+                                         Path("libavutil/ffversion.h")) else source) / relative
         require(original.is_file() and sha256(header) == sha256(original),
                 f"Installed public header differs from actual source/generated input: {relative}")
 
