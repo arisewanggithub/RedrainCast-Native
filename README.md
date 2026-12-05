@@ -186,7 +186,7 @@ native tools and out-of-tree build layout.
 Use an existing checksum-verified upstream archive and installed NDK 27.2:
 
 ```powershell
-python scripts\build.py arm64-v8a --ndk C:\Users\dadwan\AppData\Local\Android\Sdk\ndk\27.2.12479018 --work NEW_PRIVATE_ROOT --source-archive CACHED_FFMPEG_TAR --jobs 2 --plan-only
+python scripts\build.py arm64-v8a --ndk "$env:LOCALAPPDATA\Android\Sdk\ndk\27.2.12479018" --work NEW_PRIVATE_ROOT --source-archive CACHED_FFMPEG_TAR --jobs 2 --plan-only
 ```
 
 `--plan-only` hashes actual source/config/helper/tool inputs without configure,
