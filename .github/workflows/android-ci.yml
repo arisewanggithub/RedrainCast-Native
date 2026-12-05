@@ -1,0 +1,134 @@
+name: Validate Android r4 package
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/android-ci.yml"
+      - ".github/copilot-instructions.md"
+      - "package.json"
+      - "android-candidate.json"
+      - "scripts/**"
+      - "tests/**"
+      - "third_party/ffmpeg-provenance/**"
+      - "README.md"
+      - "NOTICE"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-r4-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUILD_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify real head and validate source inputs
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BUILD_COMMIT"
+          python3 -m unittest discover -s tests -v
+          python3 -m compileall -q scripts tests
+          bash -n scripts/build.sh
+          shellcheck scripts/build.sh
+
+  build:
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86_64]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Reuse installed pinned NDK, provisioning only if missing
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BUILD_COMMIT"
+          if [ ! -f "$ANDROID_HOME/ndk/27.2.12479018/source.properties" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018"
+          fi
+      - name: Build, inspect ELF and whole-archive smoke-link
+        run: bash scripts/build.sh "${{ matrix.abi }}" "$ANDROID_HOME/ndk/27.2.12479018" --jobs 2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-stage-${{ matrix.abi }}-${{ env.BUILD_COMMIT }}
+          path: /tmp/redrain-ffmpeg/stage/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve bounded producer receipts even on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-evidence-${{ matrix.abi }}-${{ env.BUILD_COMMIT }}
+          path: |
+            /tmp/redrain-ffmpeg/build-plan.json
+            /tmp/redrain-ffmpeg/source-inputs.json
+            /tmp/redrain-ffmpeg/configure-receipt.json
+            /tmp/redrain-ffmpeg/commands/
+          if-no-files-found: error
+          retention-days: 7
+
+  package:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: android-stage-*-${{ env.BUILD_COMMIT }}
+          path: out/staging
+          merge-multiple: true
+      - name: Assemble deterministic package from the clean real head
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BUILD_COMMIT"
+          python3 scripts/package.py --staging out/staging --out out/dist --commit "$BUILD_COMMIT"
+          python3 scripts/package.py --staging out/staging --out out/repeat --commit "$BUILD_COMMIT"
+          cmp out/dist/*.aar out/repeat/*.aar
+      - name: Validate checksum-pinned Prefab and all three real CMake links
+        run: |
+          set -euo pipefail
+          artifact="$(python3 -c 'from scripts.common import aar_filename; print(aar_filename())')"
+          if [ ! -f "$ANDROID_HOME/ndk/27.2.12479018/source.properties" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018"
+          fi
+          curl --fail --location --retry 3 \
+            https://dl.google.com/dl/android/maven2/com/google/prefab/cli/2.1.0/cli-2.1.0-all.jar \
+            -o /tmp/prefab.jar
+          echo 'e219c8cd6bfd9ff71503a57c6af34b9ba060f03525cc3e58330dee53245a5ed6  /tmp/prefab.jar' | sha256sum -c -
+          python3 scripts/validate_consumer.py \
+            --aar "out/dist/$artifact" \
+            --ndk "$ANDROID_HOME/ndk/27.2.12479018" --prefab-cli /tmp/prefab.jar \
+            --work /tmp/prefab-consumer --report out/dist/consumer-validation.json
+      - name: Assemble corresponding source, compliance and actual checksums
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 https://ffmpeg.org/releases/ffmpeg-7.1.3.tar.xz \
+            -o out/dist/ffmpeg-7.1.3.tar.xz
+          python3 scripts/release_assets.py --dist out/dist
+          (cd out/dist && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-r4-package-${{ env.BUILD_COMMIT }}
+          path: out/dist/
+          if-no-files-found: error
+          retention-days: 30
