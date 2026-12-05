@@ -2,6 +2,9 @@
 #include <libavutil/channel_layout.h>
 #include <libavutil/mem.h>
 #include <libswresample/swresample.h>
+#ifdef REDRAIN_SWR_CANDIDATE
+#include <libswresample/redrain_provenance.h>
+#endif
 
 int redrain_ffmpeg_link_smoke(void)
 {
@@ -20,3 +23,13 @@ int redrain_ffmpeg_link_smoke(void)
     av_free(buffer);
     return result + (int)(avutil_version() == 0);
 }
+
+#ifdef REDRAIN_SWR_CANDIDATE
+int redrain_swr_support_link_smoke(SwrContext *context)
+{
+    RedrainSwrBatch batch;
+    int result = redrain_swr_enable(context);
+    result += redrain_swr_convert(context, NULL, 0, NULL, 0, NULL, 0, &batch);
+    return result + (redrain_swr_build_identity() == NULL);
+}
+#endif

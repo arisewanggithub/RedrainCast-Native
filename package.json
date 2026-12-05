@@ -1,9 +1,29 @@
 {
   "artifact": "ffmpeg-pcm-android",
-  "version": "7.1.3-r3",
-  "tag": "redraincast-ffmpeg-7.1.3-r3",
+  "version": "7.1.3-r4",
+  "tag": "redraincast-ffmpeg-7.1.3-r4",
   "prefab_name": "redrain_ffmpeg",
-  "prefab_version": "7.1.3.3",
+  "prefab_version": "7.1.3.4",
+  "publication": "release-candidate",
+  "validation_scope": "all-three-abi-producer-whole-archive-link-only",
+  "instrumentation": {
+    "abi": 1,
+    "patch_sha256": "779d19710213f366be362bc6c3108a19aa63767ca7d4f434826b6056bafc8f7c",
+    "patched_sources": {
+      "resample.c": "58a342e68ad69945ff8d496b4d11a7471063d198ea287f09bb03fb0f368c61ec",
+      "resample.h": "9ace8346c74861b3a5d52b694c000f97769a7d531deea91fcd1eee964a57422e",
+      "resample_template.c": "0f522f1cb20c58bc302de6d10819952d84e945324c8298a79a5ef7e30fddf851",
+      "swresample.c": "e4aa21845f255dba043412872534006ededb8981999edd6ed60856901217739f",
+      "swresample_internal.h": "523575572582101d42943b9c960fe02caa954eca6a781fd6e6d1a0ae0602e0f8",
+      "redrain_build_identity.h": "9b72fcf975eb1300d24058b2ba46d069366b7f554f4d944fefdd557c3701ceaf"
+    },
+    "files": {
+      "instrument.py": "14ce024bb07511058b9acfc5cee7e91c1338aaa5925dbb73b7b83d0e602573db",
+      "redrain_provenance.c": "42f888aca4611d1f849a107725c6a7ec5d53cc10805ba8742c0c1cc677491da3",
+      "redrain_provenance.h": "23ec9d348f22522b149f11ab0e97096198dc2fe4c44f7aeabed3e5df428f3f4b",
+      "redrain_provenance_internal.h": "9e34ed4e24d1fd1f514d960ab3c591a2be73ba373a5abe9e95b4e4a82a8c8ce1"
+    }
+  },
   "source_version": "7.1.3",
   "source_url": "https://ffmpeg.org/releases/ffmpeg-7.1.3.tar.xz",
   "source_sha256": "f0bf043299db9e3caacb435a712fc541fbb07df613c4b893e8b77e67baf3adbe",

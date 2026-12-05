@@ -2,3 +2,9 @@
 *.aar binary
 *.xz binary
 *.gz binary
+
+# Preserve the exact reviewed instrumentation input bytes.
+third_party/ffmpeg-provenance/instrument.py -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+third_party/ffmpeg-provenance/redrain_provenance.c -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+third_party/ffmpeg-provenance/redrain_provenance.h -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+third_party/ffmpeg-provenance/redrain_provenance_internal.h -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
