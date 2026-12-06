@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: "Android r4 only, or a unified release with matching platform tags"
+        description: "Android r5 standard package, or a unified release with matching platform tags"
         type: choice
         options: [android, unified]
         default: android
@@ -266,7 +266,7 @@ jobs:
           assert not any(r["tag_name"] == sys.argv[1] for r in json.load(open("/tmp/releases.json"))), "Release already exists (including draft)"
           PY
           {
-            echo "RedrainCast Android FFmpeg 7.1.3, pinned SWR support ABI 1, LGPL-2.1-or-later."
+            echo "RedrainCast Android FFmpeg 7.1.3, unmodified upstream SWR, LGPL-2.1-or-later."
             echo "Android: arm64-v8a, armeabi-v7a, x86_64; minimum API 30; NDK 27.2.12479018."
             echo "All Android producer/Prefab links passed. Exact sources, build materials and checksums included."
             if [ "$PLATFORM" = unified ]; then

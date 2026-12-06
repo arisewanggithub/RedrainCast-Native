@@ -8,9 +8,10 @@ import re
 import zipfile
 from pathlib import Path
 
-from common import MODULES, ROOT, REPOSITORY, require, sha256, verify_archive
+from common import MODULES, ROOT, SPEC, SWR_FUNCTIONS, UPSTREAM_SWR_SOURCES, REPOSITORY
+from common import require, sha256, verify_archive
 from common import verify_config, write_json
-from common import android_spec, json_sha256, source_identity, verify_swr_contract
+from common import json_sha256, source_identity, verify_swr_contract
 
 
 def zip_bytes(files):
@@ -41,27 +42,6 @@ def prefab_files(spec):
         }),
         "META-INF/NOTICE": (ROOT / "NOTICE").read_bytes(),
     }
-    if "instrumentation" in spec:
-        files["META-INF/redrain-swr.json"] = json_bytes({
-            "schema_version": 1, "support_abi": spec["instrumentation"]["abi"],
-            "source_version": spec["source_version"], "source_sha256": spec["source_sha256"],
-            "patch_sha256": spec["instrumentation"]["patch_sha256"],
-            "public_header": "libswresample/redrain_provenance.h",
-            "public_header_sha256": spec["instrumentation"]["files"]["redrain_provenance.h"],
-            "required_functions": ["redrain_swr_enable", "redrain_swr_convert",
-                                   "redrain_swr_build_identity"],
-            "abis": list(spec["abis"]), "api": spec["api"], "ndk": spec["ndk"],
-            "publication": spec["publication"], "validation_scope": spec["validation_scope"],
-        })
-        if spec["publication"] == "local-only":
-            files["META-INF/NOTICE"] = (
-                b"\nLOCAL UNPUBLISHED CANDIDATE: FFmpeg SWR contains the pinned "
-                b"redrain-swr-v1 instrumentation (LGPL-2.1-or-later), support ABI 1.\n"
-                b"No device/runtime or cross-target behavioral qualification is claimed.\n"
-            ) + files["META-INF/NOTICE"].split(b"\n", 1)[1]
-        for name in spec["instrumentation"]["files"]:
-            files[f"META-INF/source/ffmpeg-provenance/{name}"] = (
-                ROOT / "third_party/ffmpeg-provenance" / name).read_bytes()
     for module in MODULES:
         files[f"prefab/modules/{module}/module.json"] = json_bytes({
             "export_libraries": [":avutil", "-lm"] if module == "swresample" else ["-lm"],
@@ -69,8 +49,8 @@ def prefab_files(spec):
     return files
 
 
-def assemble(staging, commit=None, qualified_candidate=False, local_source=None):
-    spec = android_spec(qualified_candidate)
+def assemble(staging, commit=None, local_source=None):
+    spec = SPEC
     require((commit is None) != (local_source is None), "Choose official commit or local source inventory")
     if commit is not None:
         require(re.fullmatch(r"[0-9a-f]{40}", commit), "Expected full build commit SHA")
@@ -103,10 +83,8 @@ def assemble(staging, commit=None, qualified_candidate=False, local_source=None)
         require(metadata["config_files"] == {name: sha256(stage / "config" / Path(name).name)
                 for name in ("config.h", "config_components.h", "ffbuild/config.mak")},
                 "Configured input provenance mismatch")
-        require(metadata["patched_source_inputs"] == {
-            **spec["instrumentation"]["patched_sources"],
-            **{name: digest for name, digest in spec["instrumentation"]["files"].items()
-               if name != "instrument.py"}}, "Patched source provenance mismatch")
+        require(metadata["upstream_source_inputs"] == UPSTREAM_SWR_SOURCES,
+                "Unmodified upstream source provenance mismatch")
         identity = json.loads((stage / "source-inputs.json").read_text())
         require(identity["source_input_key"] == json_sha256(identity["files"]),
                 "Source inventory integrity mismatch")
@@ -121,11 +99,12 @@ def assemble(staging, commit=None, qualified_candidate=False, local_source=None)
                 and metadata["source_key"] == json_sha256({
                     "configure_inputs": configure_inputs, "helpers": metadata["helper_inputs"]}),
                 "Source/config/tool/helper key integrity mismatch")
-        verify_swr_contract(stage, spec)
+        verify_swr_contract(stage)
+        require(json.loads((stage / "config/producer-smoke.json").read_text()) == metadata["smoke"],
+                f"Producer smoke receipt mismatch: {abi}")
         require(metadata["smoke"]["whole_archive"] is True and metadata["smoke"]["no_undefined"] is True
                 and metadata["smoke"]["natural_exit_code"] == 0
-                and metadata["smoke"]["defined_support_functions"] ==
-                ["redrain_swr_enable", "redrain_swr_convert", "redrain_swr_build_identity"]
+                and metadata["smoke"]["defined_swr_functions"] == list(SWR_FUNCTIONS)
                 and metadata["smoke"]["load_alignments"]
                 and all(a >= 16384 for a in metadata["smoke"]["load_alignments"]),
                 f"Missing smoke validation: {abi}")
@@ -166,14 +145,13 @@ def main():
     identity = parser.add_mutually_exclusive_group(required=True)
     identity.add_argument("--commit")
     identity.add_argument("--local-source", action="store_true")
-    parser.add_argument("--qualified-candidate", action="store_true")
     args = parser.parse_args()
     current = source_identity()
     if args.commit:
         require(args.commit == current["base_commit"] and not current["dirty_scope"],
                 "Official assembly requires the actual clean reviewed HEAD; use --local-source for dirty inputs")
-    payload, manifest = assemble(args.staging, args.commit, args.qualified_candidate,
-                                 current if args.local_source else None)
+    payload, manifest = assemble(args.staging, args.commit,
+                                 local_source=current if args.local_source else None)
     args.out.mkdir(parents=True, exist_ok=True)
     spec = manifest["spec"]
     name = f"{spec['artifact']}-{spec['version']}.aar"

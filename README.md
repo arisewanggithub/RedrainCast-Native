@@ -1,39 +1,40 @@
 # RedrainCast native dependencies
 
-Public build materials for **FFmpeg 7.1.3**. Canonical Android r4 inputs add the
-exact pinned SWR support instrumentation; **r4 is not published and has no
-official consumer checksum yet**. Published Android r3 remains an immutable,
-unmodified-source historical package. The separate Windows runtime builds a
+Public build materials for **FFmpeg 7.1.3**. The Android r5 standard candidate
+uses unmodified upstream SWR and retains genuine source/configuration/tool/helper
+integrity receipts. **r5 is not published or reserved and has no official
+consumer checksum yet**. Published Android r3 (unmodified) and r4 (instrumented)
+remain immutable historical packages; Windows r3 remains unchanged.
+The separate Windows runtime builds a
 minimal codec feature set from the same upstream source, with libopus linked
 into FFmpeg. The Android AAR
 contains no application code, JNI implementation, Java, Kotlin, codec, network
 support, DEX, or runtime fallback. Its small C smoke test is only a build-time
 linker probe and is not shipped in the AAR.
 
-## Canonical Android r4 contract (publication pending)
+## Canonical Android r5 standard contract (nonpublished candidate)
 
-The normal build/package path requires all three instrumented ABIs, not an
+The normal build/package path requires all three standard upstream ABIs, not an
 optional local switch. A future explicitly authorized Android-only release
 does not rebuild or change Windows r3. Historical immutable releases remain
 available. A tag below is an intended identity, not a published pin.
 
 | Property | Value |
 |---|---|
-| Intended Android release tag | `redraincast-ffmpeg-7.1.3-r4` |
-| Android asset / Gradle version | `ffmpeg-pcm-android-7.1.3-r4.aar` / `7.1.3-r4` |
+| Prospective Android release tag (not reserved) | `redraincast-ffmpeg-7.1.3-r5` |
+| Android asset / Gradle version | `ffmpeg-pcm-android-7.1.3-r5.aar` / `7.1.3-r5` |
 | Prefab package / schema | `redrain_ffmpeg` / `2` |
-| Prefab numeric version | `7.1.3.4` (schema requires a CMake-compatible numeric version) |
+| Prefab numeric version | `7.1.3.5` (schema requires a CMake-compatible numeric version) |
 | Targets | `redrain_ffmpeg::swresample`, `redrain_ffmpeg::avutil` |
 | ABIs | `arm64-v8a`, `armeabi-v7a`, `x86_64` |
 | Minimum Android API / NDK | `30` / `27.2.12479018` (Prefab major `27`) |
 | Linkage / STL | static PIC / none |
 | FFmpeg source SHA256 | `f0bf043299db9e3caacb435a712fc541fbb07df613c4b893e8b77e67baf3adbe` |
-| SWR support ABI / patch digest | `1` / `779d19710213f366be362bc6c3108a19aa63767ca7d4f434826b6056bafc8f7c` |
-| Installed public header | `libswresample/redrain_provenance.h` |
+| Required standard SWR exports | `swr_convert`, `swr_get_delay`, `swr_set_compensation` |
 
-Git preserves the four instrumentation inputs byte-for-byte. The generated
-build-identity header retains the reviewed CRLF bytes on every host; this changes
-neither its macro content nor FFmpeg DSP arithmetic.
+No custom SWR support ABI, header, embedded identity or metadata is generated.
+The producer verifies the exact unmodified upstream resampler source inputs.
+Packages and linked smoke objects reject custom support entries and exports.
 
 The workflow's explicit `platform=android` path includes Android source,
 build materials, compliance/provenance and actual `SHA256SUMS`. Its separate
@@ -47,8 +48,10 @@ or tag and never replaces published assets.
 ## Android consumer
 
 The following r3 example describes the existing published package. Do not
-replace a shipping dependency/checksum with r4 until its genuinely final
-official artifact and authorized immutable availability are verified.
+replace a shipping dependency/checksum with r5 until its genuinely final
+official artifact and authorized immutable availability are verified. This
+historical example does not provide acceptance of r3 in a consumer requiring
+the newer keyed receipts. Such consumers need the reviewed r5 standard contract.
 
 In `settings.gradle.kts`, within `dependencyResolutionManagement.repositories`:
 
@@ -167,14 +170,23 @@ Every Android AAR release contains:
   notices and consumer validation results.
 * `provenance.json`, `consumer-validation.json`, `SHA256SUMS`.
 
-`META-INF/redrain-swr.json` retains schema version 1 and the exact source/patch,
-public-header SHA256, support ABI and required function list. Normal r4 records
-all three ABIs, actual NDK 27.2, `publication=release-candidate`, and
+Ordinary `META-INF/provenance.json` records all three ABIs, actual NDK 27.2,
+`publication=release-candidate`, and
 `validation_scope=all-three-abi-producer-whole-archive-link-only`. It does not
 claim runtime behavior or an early Prefab link. Per-ABI source inventories and
 actual configure/tool/helper/smoke receipts accompany the package; the complete
-ZIP hash map excludes only its own provenance entry. Compliance includes the
-unchanged patch sources, support metadata, licenses and consumer receipts.
+ZIP hash map excludes only its own provenance entry. `upstream_source_inputs`
+records verified pristine resampler hashes. Producer and Prefab receipts use
+`defined_swr_functions` for actual standard conversion/delay/compensation
+exports. Compliance retains licenses, configurations and consumer receipts;
+there is no custom support metadata or bundled patch.
+
+PR CI artifacts are nonpublished and bound to the actual clean source head and
+source/configuration/tool/helper keys. Consumer validation requires explicit
+approval of the standard verifier, JNI and candidate checksum lineage. Never
+invent missing historical receipts or overwrite an r4 checksum with r5 bytes.
+Only a separately authorized immutable publication provides an official
+shipping checksum; reassembly or changed provenance can change the AAR hash.
 
 ## Installed Windows tools and local source-keyed preparation
 
@@ -243,88 +255,6 @@ old URL.
 Archive contents are deterministic for identical build inputs; runner/compiler
 changes can affect rebuilt binary bytes, so pin/retain the recorded toolchain
 and use the released checksums as the artifact identity.
-
-## Local-only Android SWR source candidate
-
-Published r3 and its unmodified-source contract remain unchanged. Explicit
-`--qualified-candidate` selection overlays [android-candidate.json](android-candidate.json)
-on [package.json](package.json): `7.1.3-r4-candidate`, Prefab numeric version
-`7.1.3.4`, no release tag, no published checksum or consumer pin. Read-only release
-and remote tag discovery on 2026-12-04 found r3 as the latest unified revision
-and no r4 tag; this is not a reservation or publication.
-
-[third_party/ffmpeg-provenance](third_party/ffmpeg-provenance) contains unchanged
-reviewed LGPL-2.1-or-later inputs. All four individual SHA256 values and the
-ordered embedded patch digest
-`779d19710213f366be362bc6c3108a19aa63767ca7d4f434826b6056bafc8f7c`
-are checked before applying the instrumentation. The script additionally refuses
-anything except the five exact unmodified upstream source inputs and hook
-boundaries. No resampling math, hooks, or support schema is changed here.
-
-Candidate staging explicitly installs `libswresample/redrain_provenance.h`
-(SHA256 `23ec9d348f22522b149f11ab0e97096198dc2fe4c44f7aeabed3e5df428f3f4b`).
-Support ABI 1 requires defined global functions `redrain_swr_enable`,
-`redrain_swr_convert`, and `redrain_swr_build_identity`, plus the pinned embedded
-source/patch identity. Undefined references, symbol-name strings, missing or
-modified headers, uninstrumented r3 metadata, and mismatched NDK inputs are
-rejected. The candidate smoke source references all three functions. Package
-provenance claims source-contract/build-link checks only, not runtime behavior,
-device validation, or cross-target behavioral qualification. Candidate notices
-and the exact patch sources accompany the AAR.
-
-After separate authorization to compile, each ABI needs a fresh isolated Linux
-runner with the existing API 30 / NDK `27.2.12479018` toolchain and unchanged
-static-PIC / assembly-disabled flags:
-
-```sh
-bash scripts/build.sh ABI "$ANDROID_HOME/ndk/27.2.12479018" --qualified-candidate
-```
-
-This selects `/tmp/redrain-ffmpeg-swr-candidate`, never the r3 workspace. Merge
-the three candidate stages and invoke:
-
-```sh
-python3 scripts/package.py --qualified-candidate --staging STAGING \
-    --out NEW_OUTPUT --commit FULL_SOURCE_COMMIT
-```
-
-Both normal r4 and optional candidate assemblers retain the strict full-three-ABI,
-integrity/configuration/ELF and whole-archive 16 KiB smoke requirements. No
-partial-ABI release or fallback is accepted; existing output evidence is not
-overwritten. The release workflow selects normal r4, not this optional mode.
-An uncommitted local source preparation is not a published build commit.
-
-The previously qualified Android x86_64 artifacts use NDK `30.0.16248370`
-(clang 21), not the producer's pinned NDK 27.2. This difference alone does not
-prove ABI incompatibility. [scripts/package_local_candidate.py](scripts/package_local_candidate.py)
-provides a separate, explicitly local x86_64-only import from the checksum-pinned
-v7 qualification manifest. It verifies exact artifacts, source/patch inputs,
-all 100 public headers, recorded configurations/toolchain, defined support
-symbols, and the existing JNI object's 16 KiB alignment/no dynamic FFmpeg
-dependency using the installed readelf. It preserves actual NDK 30 provenance
-and recorded flags. It does not claim producer whole-archive smoke, Prefab
-consumer relink, device execution, or other ABIs.
-
-```sh
-python scripts/package_local_candidate.py --qualification NATIVE_V7_JSON --out NEW_OUTPUT
-```
-
-This emits a deterministic, content-hashed
-`ffmpeg-pcm-android-7.1.3-r4-candidate-local-x86_64-SHA256.aar`, including the
-upstream notices/licenses, exact patch/source inputs, config and link evidence.
-Only the existing static libraries and public headers are exposed as Prefab
-modules; the JNI binary is not shipped. Its next validation is a controlled
-consumer relink with the same existing NDK 30 and actual JNI source/flags,
-with the candidate Prefab targets replacing direct archive/header paths.
-That relink requires separate coordinator authorization; no configure/make or
-toolchain migration is necessary to assess reuse.
-
-The full-three-ABI producer mode remains independent. Remaining authorized jobs are one per
-ABI keyed by upstream SHA256, the ordered patch digest, complete candidate
-specification, ABI, and actual compiler/toolchain identity. All three must
-install the pinned public header and pass the producer checks before full
-candidate assembly. Publication and production consumer pinning remain separate
-decisions.
 
 ## Minimal Windows codec runtime
 

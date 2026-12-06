@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 
 from common import ROOT, SPEC, SWR_FUNCTIONS, aar_filename, require, sha256, source_identity
+from common import verify_standard_entries
 
 
 def tar_bytes(contents):
@@ -37,7 +38,7 @@ def assemble(dist, identity, root=ROOT):
     require(all(r["prefab_cmake_link"] == "passed" and r["natural_exit_code"] == 0
                 and r["api"] == SPEC["api"] and r["ndk"] == SPEC["ndk"]
                 and r["aar_sha256"] == aar_hash
-                and r["defined_support_functions"] == list(SWR_FUNCTIONS)
+                and r["defined_swr_functions"] == list(SWR_FUNCTIONS)
                 and r["load_alignments"] and all(a >= 16384 for a in r["load_alignments"])
                 for r in results.values()), "Consumer validation failed or belongs to different package")
     contents = {
@@ -46,6 +47,7 @@ def assemble(dist, identity, root=ROOT):
         "consumer-validation.json": (dist / "consumer-validation.json").read_bytes(),
     }
     with zipfile.ZipFile(aar_path) as aar:
+        verify_standard_entries(aar.namelist())
         provenance = json.loads(aar.read("META-INF/provenance.json"))
         require(provenance == json.loads(contents["provenance.json"]), "AAR/sidecar provenance mismatch")
         require(set(aar.namelist()) == set(provenance["files"]) | {"META-INF/provenance.json"}
@@ -53,8 +55,7 @@ def assemble(dist, identity, root=ROOT):
         for name, digest in provenance["files"].items():
             data = aar.read(name)
             require(hashlib.sha256(data).hexdigest() == digest, "AAR integrity mismatch")
-            if name.startswith(("META-INF/licenses/", "META-INF/build/", "META-INF/source/")) \
-                    or name == "META-INF/redrain-swr.json":
+            if name.startswith(("META-INF/licenses/", "META-INF/build/")):
                 contents[name] = data
     if "local_source" in provenance:
         require(provenance["local_source"] == identity, "Local assembly source inventory changed")
