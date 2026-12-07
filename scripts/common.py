@@ -11,43 +11,25 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = json.loads((ROOT / "package.json").read_text())
 MODULES = ("avutil", "swresample")
 REPOSITORY = "https://github.com/arisewanggithub/RedrainCast-Native"
-SWR_FUNCTIONS = ("redrain_swr_enable", "redrain_swr_convert", "redrain_swr_build_identity")
+SWR_FUNCTIONS = ("swr_convert", "swr_get_delay", "swr_set_compensation")
+UPSTREAM_SWR_SOURCES = {
+    "resample.c": "58a342e68ad69945ff8d496b4d11a7471063d198ea287f09bb03fb0f368c61ec",
+    "resample.h": "0000d8e4eb1fc63e389f5351d2c33c723f2427e8aeb5d9485704be7ce0c8e375",
+    "resample_template.c": "f11125dc316119cc5a7ab9654c07cc816885f92f848378e3e3401a1332ec9d42",
+    "swresample.c": "160d55af438c5232de2912eb43f0cb643898ddd93ae63ccfda49ddf2b2613aec",
+    "swresample_internal.h": "c4d7842c85a997ece1d5f804a5c5fa5bb5b15ba2e6c12d3e32d57bb6601f0b09",
+}
 
 
 def aar_filename():
     return f"{SPEC['artifact']}-{SPEC['version']}.aar"
 
 
-def android_spec(qualified_candidate=False):
-    if not qualified_candidate:
-        return SPEC
-    overlay = json.loads((ROOT / "android-candidate.json").read_text())
-    require(overlay["publication"] == "local-only" and overlay["tag"] is None
-            and overlay["version"].endswith("-candidate"), "Expected local candidate contract")
-    return {**SPEC, **overlay}
-
-
-def verify_patch_inputs(spec):
-    patch = spec["instrumentation"]
-    directory = ROOT / "third_party/ffmpeg-provenance"
-    for name, expected in patch["files"].items():
-        require(sha256(directory / name) == expected, f"Instrumentation input mismatch: {name}")
-    digest = hashlib.sha256()
-    for name in ("instrument.py", "redrain_provenance.h",
-                 "redrain_provenance_internal.h", "redrain_provenance.c"):
-        digest.update(name.encode("ascii"))
-        digest.update((directory / name).read_bytes())
-    require(digest.hexdigest() == patch["patch_sha256"], "Instrumentation identity mismatch")
-
-
-def verify_patched_sources(source, spec):
-    patch = spec["instrumentation"]
-    expected = {**patch["patched_sources"],
-                **{name: digest for name, digest in patch["files"].items() if name != "instrument.py"}}
-    for name, digest in expected.items():
+def verify_upstream_sources(source):
+    for name, digest in UPSTREAM_SWR_SOURCES.items():
         require(sha256(source / "libswresample" / name) == digest,
-                f"Patched source mismatch: {name}")
-    return expected
+                f"Unmodified upstream source mismatch: {name}")
+    return dict(UPSTREAM_SWR_SOURCES)
 
 
 def require(condition, message):
@@ -78,9 +60,16 @@ def source_identity(root=ROOT):
 
     names = sorted(set(git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
                        .rstrip("\0").split("\0")))
-    files = {name: sha256(root / name) for name in names}
     dirty = [{"status": line[:2], "path": line[3:]}
              for line in git("status", "--porcelain=v1", "-uall").splitlines()]
+    deleted = {entry["path"] for entry in dirty if "D" in entry["status"]}
+    files = {}
+    for name in names:
+        path = root / name
+        if not path.is_file():
+            require(name in deleted, f"Missing or non-file source input without Git deletion: {name}")
+            continue
+        files[name] = sha256(path)
     return {
         "repository": REPOSITORY, "base_commit": git("rev-parse", "HEAD").strip(),
         "dirty_scope": dirty, "base_commit_contains_dirty_changes": not dirty,
@@ -159,29 +148,22 @@ def defined_functions(body):
     return functions
 
 
-def verify_swr_contract(stage, spec):
-    verify_swr_library(stage / "lib/libswresample.a",
-                       stage / "include/libswresample/redrain_provenance.h", spec)
+def verify_standard_entries(names):
+    for name in names:
+        path = Path(name)
+        require(not path.name.startswith(("redrain_provenance", "redrain_build_identity"))
+                and path.name != "redrain-swr.json" and "ffmpeg-provenance" not in path.parts,
+                f"Custom SWR extension entry: {name}")
 
 
-def verify_swr_library(library, header, spec):
-    patch = spec.get("instrumentation")
-    if patch is None:
-        return
-    verify_patch_inputs(spec)
-    require(patch["abi"] == 1, "Unsupported SWR support ABI")
-    require(header.is_file(), "Missing installed redrain_provenance.h")
-    require(sha256(header) == patch["files"]["redrain_provenance.h"],
-            "SWR public header mismatch")
+def verify_swr_contract(stage):
+    verify_standard_entries(p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file())
     functions = set()
-    identity = (f"ffmpeg-{spec['source_version']}/{spec['source_sha256'].upper()}/"
-                f"redrain-swr-v1/{patch['patch_sha256']}/").encode("ascii")
-    has_identity = False
-    for body in archive_objects(library):
+    for body in archive_objects(stage / "lib/libswresample.a"):
         functions.update(defined_functions(body))
-        has_identity |= identity in body
-    require(set(SWR_FUNCTIONS) <= functions, "Missing defined SWR support exports")
-    require(has_identity, "Missing pinned SWR build identity")
+    require(set(SWR_FUNCTIONS) <= functions, "Missing defined standard SWR exports")
+    require(not any(name.startswith("redrain_swr_") for name in functions),
+            "Custom SWR extension exports")
 
 
 def verify_smoke(path, machine, symbols):
@@ -195,7 +177,9 @@ def verify_smoke(path, machine, symbols):
         fields = line.split()
         if len(fields) == 8 and fields[3:6] == ["FUNC", "GLOBAL", "DEFAULT"] and fields[6].isdigit():
             functions.add(fields[7])
-    require(set(SWR_FUNCTIONS) <= functions, "Missing defined smoke support exports")
+    require(set(SWR_FUNCTIONS) <= functions, "Missing defined standard smoke SWR exports")
+    require(not any(name.startswith("redrain_swr_") for name in functions),
+            "Custom smoke SWR extension exports")
     return list(SWR_FUNCTIONS)
 
 

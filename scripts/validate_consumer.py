@@ -10,6 +10,7 @@ import zipfile
 from pathlib import Path
 
 from common import ROOT, SPEC, ndk_revision, require, sha256, verify_load_alignment, verify_smoke, write_json
+from common import verify_standard_entries
 
 PREFAB_SHA256 = "e219c8cd6bfd9ff71503a57c6af34b9ba060f03525cc3e58330dee53245a5ed6"
 
@@ -41,6 +42,7 @@ def main():
     require(not args.work.exists() and not args.report.exists(), "Preserving existing consumer evidence")
     args.work.mkdir(parents=True)
     with zipfile.ZipFile(args.aar) as archive:
+        verify_standard_entries(archive.namelist())
         provenance = json.loads(archive.read("META-INF/provenance.json"))
         require(provenance["spec"] == SPEC, "Consumer package contract mismatch")
         archive.extractall(args.work / "aar")
@@ -78,7 +80,7 @@ def main():
             results[abi] = {
                 "prefab_cmake_link": "passed", "natural_exit_code": 0,
                 "api": SPEC["api"], "ndk": SPEC["ndk"], "aar_sha256": sha256(args.aar),
-                "output_sha256": sha256(output), "defined_support_functions": exports,
+                "output_sha256": sha256(output), "defined_swr_functions": exports,
                 "load_alignments": verify_load_alignment(segments), "commands": receipts,
             }
         finally:

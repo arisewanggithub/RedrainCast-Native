@@ -1,7 +1,7 @@
-This Android r4 package contains FFmpeg 7.1.3 libavutil and libswresample
-with the checksum-pinned redrain-swr-v1 support instrumentation, ABI 1.
-The instrumentation retains its LGPL-2.1-or-later attribution and does not
-change the pinned resampling math. Published r3 packages remain unmodified.
+This Android r5 candidate contains unmodified FFmpeg 7.1.3 libavutil
+and libswresample, including standard resampling and drift compensation.
+It has no custom SWR support instrumentation. The candidate identity does
+not imply publication. Published r3 and r4 assets remain unchanged.
 FFmpeg is copyright its respective authors and contributors.
 Project: https://ffmpeg.org/
 Source: https://ffmpeg.org/releases/ffmpeg-7.1.3.tar.xz

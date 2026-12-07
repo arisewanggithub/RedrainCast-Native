@@ -1,4 +1,4 @@
-name: Validate Android r4 package
+name: Validate Android r5 standard package
 
 on:
   pull_request:
@@ -6,10 +6,8 @@ on:
       - ".github/workflows/android-ci.yml"
       - ".github/copilot-instructions.md"
       - "package.json"
-      - "android-candidate.json"
       - "scripts/**"
       - "tests/**"
-      - "third_party/ffmpeg-provenance/**"
       - "README.md"
       - "NOTICE"
   workflow_dispatch:
@@ -18,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-r4-ci-${{ github.event.pull_request.number || github.ref }}
+  group: android-r5-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -128,7 +126,7 @@ jobs:
           (cd out/dist && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: android-r4-package-${{ env.BUILD_COMMIT }}
+          name: android-r5-package-${{ env.BUILD_COMMIT }}
           path: out/dist/
           if-no-files-found: error
           retention-days: 30

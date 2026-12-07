@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from common import MODULES, SPEC, aar_filename, sha256, verify_archive, verify_config, verify_load_alignment
-from common import ROOT, android_spec, json_sha256, source_identity, write_json
+from common import ROOT, SWR_FUNCTIONS, UPSTREAM_SWR_SOURCES, json_sha256, source_identity, write_json
 import build as builder
 import release_assets
 
@@ -43,24 +43,23 @@ def config_text():
             + "#define HAVE_INLINE_ASM 1\n#define HAVE_X86ASM 0\n")
 
 
-def support_archive(machine, spec, undefined=False, wrong_identity=False):
+def swr_archive(machine, undefined=False, custom=False):
     is64 = machine != 40
     header_size, section_size = (64, 64) if is64 else (52, 40)
-    names = b"\0redrain_swr_enable\0redrain_swr_convert\0redrain_swr_build_identity\0"
+    functions = (*SWR_FUNCTIONS, "redrain_swr_enable") if custom else SWR_FUNCTIONS
+    names = b"\0" + b"\0".join(name.encode() for name in functions) + b"\0"
     symbols = bytearray(24 if is64 else 16)
-    for name in (b"redrain_swr_enable", b"redrain_swr_convert", b"redrain_swr_build_identity"):
+    for name in (name.encode() for name in functions):
         index = 0 if undefined else 1
         symbols += (struct.pack("<IBBHQQ", names.index(name), 0x12, 0, index, 0, 1)
                     if is64 else struct.pack("<IIIBBH", names.index(name), 0, 1, 0x12, 0, index))
-    identity = (f"ffmpeg-{spec['source_version']}/{spec['source_sha256'].upper()}/redrain-swr-v1/"
-                f"{'0' * 64 if wrong_identity else spec['instrumentation']['patch_sha256']}/").encode()
     body = bytearray(header_size + 4 * section_size)
     body[:6] = b"\x7fELF" + bytes([2 if is64 else 1, 1])
     struct.pack_into("<HH", body, 16, 1, machine)
     struct.pack_into("<Q" if is64 else "<I", body, 40 if is64 else 32, header_size)
     struct.pack_into("<HH", body, 58 if is64 else 46, section_size, 4)
     for i, (kind, data, link, width) in enumerate(
-            ((1, identity, 0, 0), (3, names, 0, 0), (2, symbols, 2, 24 if is64 else 16)), 1):
+            ((1, b"\0", 0, 0), (3, names, 0, 0), (2, symbols, 2, 24 if is64 else 16)), 1):
         section = (0, kind, 0, 0, len(body), len(data), link, 0, 1, width)
         struct.pack_into("<IIQQQQIIQQ" if is64 else "<IIIIIIIIII",
                          body, header_size + i * section_size, *section)
@@ -80,13 +79,11 @@ class PackageTests(unittest.TestCase):
             for directory in ("lib", "include/libavutil", "include/libswresample", "config", "licenses"):
                 (root / directory).mkdir(parents=True, exist_ok=True)
             for module in MODULES:
-                library = (support_archive(target["machine"], SPEC) if module == "swresample"
+                library = (swr_archive(target["machine"]) if module == "swresample"
                            else archive_bytes(target["machine"]))
                 (root / "lib" / f"lib{module}.a").write_bytes(library)
                 (root / f"include/lib{module}/{module}.h").write_text("/* fixture */\n")
             (root / "include/libavutil/avconfig.h").write_text("#define AV_HAVE_BIGENDIAN 0\n")
-            (root / "include/libswresample/redrain_provenance.h").write_bytes(
-                (ROOT / "third_party/ffmpeg-provenance/redrain_provenance.h").read_bytes())
             (root / "config/config.h").write_text(config_text())
             (root / "config/config_components.h").write_text("/* components fixture */\n")
             (root / "config/config.mak").write_text("/* configure fixture */\n")
@@ -103,16 +100,15 @@ class PackageTests(unittest.TestCase):
                                  ("scripts/build.py", "scripts/build.sh", "scripts/common.py", "tests/smoke.c")},
                 "config_files": {name: sha256(root / "config" / Path(name).name) for name in
                                  ("config.h", "config_components.h", "ffbuild/config.mak")},
-                "patched_source_inputs": {**SPEC["instrumentation"]["patched_sources"],
-                                          **{name: digest for name, digest in SPEC["instrumentation"]["files"].items()
-                                             if name != "instrument.py"}},
+                "upstream_source_inputs": UPSTREAM_SWR_SOURCES,
                 "smoke": {"whole_archive": True, "no_undefined": True, "load_alignments": [16384],
-                          "natural_exit_code": 0, "defined_support_functions": [
-                              "redrain_swr_enable", "redrain_swr_convert", "redrain_swr_build_identity"]},
+                          "natural_exit_code": 0, "defined_swr_functions": list(SWR_FUNCTIONS)},
                 "files": {p.relative_to(root).as_posix(): sha256(p)
                           for p in root.rglob("*") if p.is_file()},
             }
             self.set_keys(self.metadata, abi)
+            write_json(root / "config/producer-smoke.json", self.metadata["smoke"])
+            self.metadata["files"]["config/producer-smoke.json"] = sha256(root / "config/producer-smoke.json")
             write_json(root / "manifest.json", self.metadata)
 
     def set_keys(self, metadata, abi):
@@ -128,7 +124,7 @@ class PackageTests(unittest.TestCase):
 
     def test_aar_asset_name_is_independent_of_release_tag(self):
         self.assertEqual(aar_filename(), f"{SPEC['artifact']}-{SPEC['version']}.aar")
-        self.assertEqual(aar_filename(), "ffmpeg-pcm-android-7.1.3-r4.aar")
+        self.assertEqual(aar_filename(), "ffmpeg-pcm-android-7.1.3-r5.aar")
 
     def test_deterministic_schema_and_contents(self):
         first = self.assemble()
@@ -138,10 +134,9 @@ class PackageTests(unittest.TestCase):
         with zipfile.ZipFile(aar) as archive:
             prefab = json.loads(archive.read("prefab/prefab.json"))
             self.assertEqual(prefab, {"schema_version": 2, "name": "redrain_ffmpeg",
-                                     "version": "7.1.3.4", "dependencies": []})
-            support = json.loads(archive.read("META-INF/redrain-swr.json"))
-            self.assertEqual(support["publication"], "release-candidate")
-            self.assertEqual(support["abis"], list(SPEC["abis"]))
+                                     "version": "7.1.3.5", "dependencies": []})
+            self.assertNotIn("META-INF/redrain-swr.json", archive.namelist())
+            self.assertFalse(any("redrain_provenance" in name for name in archive.namelist()))
             provenance = json.loads(archive.read("META-INF/provenance.json"))
             self.assertEqual(set(archive.namelist()),
                              set(provenance["files"]) | {"META-INF/provenance.json"})
@@ -209,94 +204,54 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(manifest["build_commit"], "b" * 40)
         self.assertNotIn("run_id", manifest)
 
-    def candidate_stages(self, undefined=False, wrong_identity=False):
-        spec = android_spec(True)
-        for abi, target in spec["abis"].items():
-            root = self.stage / abi
-            (root / "lib/libswresample.a").write_bytes(
-                support_archive(target["machine"], spec, undefined, wrong_identity))
-            (root / "include/libswresample/redrain_provenance.h").write_bytes(
-                (ROOT / "third_party/ffmpeg-provenance/redrain_provenance.h").read_bytes())
-            metadata = json.loads((root / "manifest.json").read_text())
-            metadata["spec"] = spec
-            self.set_keys(metadata, abi)
-            metadata["files"] = {p.relative_to(root).as_posix(): sha256(p)
-                                 for p in root.rglob("*")
-                                 if p.is_file() and p.name != "manifest.json"}
-            write_json(root / "manifest.json", metadata)
+    def refresh_inventory(self, root):
+        path = root / "manifest.json"
+        metadata = json.loads(path.read_text())
+        metadata["files"] = {p.relative_to(root).as_posix(): sha256(p)
+                             for p in root.rglob("*") if p.is_file() and p.name != "manifest.json"}
+        write_json(path, metadata)
 
-    def test_candidate_contract_and_pinned_header_packaged(self):
-        self.candidate_stages()
-        first, manifest = packager.assemble(self.stage, "a" * 40, True)
-        self.assertEqual(first, packager.assemble(self.stage, "a" * 40, True)[0])
-        self.assertEqual(manifest["spec"]["publication"], "local-only")
-        self.assertIsNone(manifest["spec"]["tag"])
-        with self.assertRaisesRegex(ValueError, "contract"):
-            self.assemble()
-        aar = self.stage / "candidate.aar"
-        aar.write_bytes(first)
-        with zipfile.ZipFile(aar) as archive:
-            support = json.loads(archive.read("META-INF/redrain-swr.json"))
-            self.assertEqual(support["abis"], list(SPEC["abis"]))
-            self.assertEqual(support["public_header_sha256"],
-                             manifest["spec"]["instrumentation"]["files"]["redrain_provenance.h"])
-            self.assertEqual(support["ndk"], manifest["spec"]["ndk"])
-            for abi in SPEC["abis"]:
-                self.assertEqual(archive.read(
-                    f"prefab/modules/swresample/libs/android.{abi}/include/"
-                    "libswresample/redrain_provenance.h"),
-                    (ROOT / "third_party/ffmpeg-provenance/redrain_provenance.h").read_bytes())
-
-    def test_normal_release_contract_cannot_masquerade_as_local_candidate(self):
-        with self.assertRaisesRegex(ValueError, "contract"):
-            packager.assemble(self.stage, "a" * 40, True)
-
-    def test_candidate_support_rejects_missing_header_exports_and_identity(self):
-        from common import verify_swr_contract
-        spec = android_spec(True)
+    def test_standard_package_rejects_custom_header_metadata_and_exports(self):
         root = self.stage / "x86_64"
-        self.candidate_stages()
-        header = root / "include/libswresample/redrain_provenance.h"
-        original = header.read_bytes()
-        header.unlink()
-        with self.assertRaisesRegex(ValueError, "Missing installed"):
-            verify_swr_contract(root, spec)
-        header.write_bytes(original + b"\n")
-        with self.assertRaisesRegex(ValueError, "header mismatch"):
-            verify_swr_contract(root, spec)
-        header.write_bytes(original)
-        for undefined, wrong_identity, message in (
-                (True, False, "exports"), (False, True, "build identity")):
-            self.candidate_stages(undefined, wrong_identity)
-            with self.assertRaisesRegex(ValueError, message):
-                packager.assemble(self.stage, "a" * 40, True)
+        for relative in ("include/libswresample/redrain_provenance.h", "config/redrain-swr.json"):
+            path = root / relative
+            path.write_text("custom extension fixture")
+            self.refresh_inventory(root)
+            with self.assertRaisesRegex(ValueError, "Custom SWR extension entry"):
+                self.assemble()
+            path.unlink()
+        (root / "lib/libswresample.a").write_bytes(swr_archive(62, custom=True))
+        self.refresh_inventory(root)
+        with self.assertRaisesRegex(ValueError, "Custom SWR extension exports"):
+            self.assemble()
 
-    def test_candidate_requires_all_abis_and_exact_ndk(self):
-        self.candidate_stages()
+    def test_standard_package_requires_exact_ndk(self):
         path = self.stage / "x86_64/manifest.json"
         metadata = json.loads(path.read_text())
         metadata["ndk"] = "30.0.16248370"
         write_json(path, metadata)
         with self.assertRaisesRegex(ValueError, "ABI provenance"):
-            packager.assemble(self.stage, "a" * 40, True)
-        self.candidate_stages()
-        (self.stage / "x86_64").rename(self.stage / "wrong")
-        with self.assertRaisesRegex(ValueError, "ABIs"):
-            packager.assemble(self.stage, "a" * 40, True)
+            self.assemble()
 
-    def test_local_import_requires_pinned_qualification_before_reading_inputs(self):
-        loader = importlib.util.spec_from_file_location(
-            "local_candidate", ROOT / "scripts/package_local_candidate.py")
-        local_candidate = importlib.util.module_from_spec(loader)
-        loader.loader.exec_module(local_candidate)
-        path = self.stage / "unqualified.json"
-        path.write_text("{}")
-        with self.assertRaisesRegex(ValueError, "Qualified input integrity"):
-            local_candidate.assemble(path)
-
-    def test_default_rejects_uninstrumented_or_undefined_swr(self):
+    def test_standard_package_rejects_stale_source_and_smoke_receipts(self):
         root = self.stage / "x86_64"
-        for content in (archive_bytes(62), support_archive(62, SPEC, undefined=True)):
+        path = root / "manifest.json"
+        original = path.read_bytes()
+        metadata = json.loads(original)
+        metadata["upstream_source_inputs"]["swresample.c"] = "0" * 64
+        write_json(path, metadata)
+        with self.assertRaisesRegex(ValueError, "upstream source provenance"):
+            self.assemble()
+        path.write_bytes(original)
+        receipt = root / "config/producer-smoke.json"
+        write_json(receipt, {**metadata["smoke"], "natural_exit_code": 1})
+        self.refresh_inventory(root)
+        with self.assertRaisesRegex(ValueError, "Producer smoke receipt mismatch"):
+            self.assemble()
+
+    def test_standard_package_rejects_missing_or_undefined_swr(self):
+        root = self.stage / "x86_64"
+        for content in (archive_bytes(62), swr_archive(62, undefined=True)):
             (root / "lib/libswresample.a").write_bytes(content)
             metadata = json.loads((root / "manifest.json").read_text())
             metadata["files"]["lib/libswresample.a"] = sha256(root / "lib/libswresample.a")
@@ -329,7 +284,7 @@ class PackageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "provenance|key integrity"):
                 self.assemble()
 
-    def test_compliance_keeps_patch_sources_and_rejects_stale_consumer_receipts(self):
+    def test_compliance_keeps_source_receipts_and_rejects_stale_consumer_receipts(self):
         with tempfile.TemporaryDirectory() as output, tempfile.TemporaryDirectory() as materials:
             dist, inputs = Path(output), Path(materials)
             (inputs / "NOTICE").write_bytes((ROOT / "NOTICE").read_bytes())
@@ -346,17 +301,15 @@ class PackageTests(unittest.TestCase):
             source.write_bytes(b"checksum-isolated source fixture")
             results = {abi: {"prefab_cmake_link": "passed", "natural_exit_code": 0,
                             "api": 30, "ndk": SPEC["ndk"], "aar_sha256": sha256(aar),
-                            "load_alignments": [16384], "defined_support_functions": [
-                                "redrain_swr_enable", "redrain_swr_convert", "redrain_swr_build_identity"]}
+                            "load_alignments": [16384], "defined_swr_functions": list(SWR_FUNCTIONS)}
                        for abi in SPEC["abis"]}
             write_json(dist / "consumer-validation.json", results)
             with patch.object(release_assets, "sha256", side_effect=lambda path:
                               SPEC["source_sha256"] if path == source else sha256(path)):
                 compliance, _ = release_assets.assemble(dist, identity, inputs)
                 with tarfile.open(fileobj=io.BytesIO(compliance), mode="r:gz") as archive:
-                    self.assertIn("META-INF/redrain-swr.json", archive.getnames())
-                    patched = archive.extractfile("META-INF/source/ffmpeg-provenance/instrument.py").read()
-                    self.assertEqual(patched, (ROOT / "third_party/ffmpeg-provenance/instrument.py").read_bytes())
+                    self.assertNotIn("META-INF/redrain-swr.json", archive.getnames())
+                    self.assertIn("META-INF/build/x86_64/source-inputs.json", archive.getnames())
                 results["x86_64"]["aar_sha256"] = "0" * 64
                 write_json(dist / "consumer-validation.json", results)
                 with self.assertRaisesRegex(ValueError, "different package"):
@@ -388,6 +341,23 @@ class BuildInputTests(unittest.TestCase):
 
     def plan(self, work):
         return builder.build_plan("arm64-v8a", self.ndk, work, windows=True, bash=self.bash)
+
+    def test_source_inventory_preserves_deleted_input_lineage(self):
+        (self.root / "present").write_bytes(b"source fixture")
+        outputs = ("present\0deleted\0", " D deleted\n", "a" * 40 + "\n")
+        with patch("common.subprocess.run", side_effect=[
+                subprocess.CompletedProcess(["git"], 0, output.encode()) for output in outputs]):
+            identity = source_identity(self.root)
+        self.assertEqual(identity["files"], {"present": sha256(self.root / "present")})
+        self.assertEqual(identity["dirty_scope"], [{"status": " D", "path": "deleted"}])
+        self.assertFalse(identity["base_commit_contains_dirty_changes"])
+
+    def test_source_inventory_rejects_missing_input_without_git_deletion(self):
+        outputs = ("missing\0", "", "a" * 40 + "\n")
+        with patch("common.subprocess.run", side_effect=[
+                subprocess.CompletedProcess(["git"], 0, output.encode()) for output in outputs]):
+            with self.assertRaisesRegex(ValueError, "source input without Git deletion: missing"):
+                source_identity(self.root)
 
     def test_windows_keyed_plan_uses_installed_make_and_target_clang(self):
         first = self.plan(self.root / "one")
@@ -421,21 +391,6 @@ class BuildInputTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Configured files changed"):
             builder.verify_resume(build, receipt, {"configure_key": "key"})
 
-    def test_generated_identity_retains_exact_pin_on_both_hosts(self):
-        header = self.root / "libswresample/redrain_build_identity.h"
-        header.parent.mkdir()
-        body = f'#define REDRAIN_SWR_PATCH_SHA256 "{SPEC["instrumentation"]["patch_sha256"]}"'.encode()
-        for ending in (b"\n", b"\r\n"):
-            with self.subTest(ending=ending):
-                header.write_bytes(body + ending)
-                builder.pin_generated_build_identity(self.root, SPEC)
-                self.assertEqual(sha256(header),
-                                 SPEC["instrumentation"]["patched_sources"]["redrain_build_identity.h"])
-        header.write_bytes(b"unexpected generated input\n")
-        with self.assertRaisesRegex(ValueError, "Unexpected generated"):
-            builder.pin_generated_build_identity(self.root, SPEC)
-        self.assertEqual(header.read_bytes(), b"unexpected generated input\n")
-
     def test_warning_and_failure_stderr_and_natural_exit_are_preserved(self):
         for code in (0, 7):
             with self.subTest(code=code), \
@@ -455,7 +410,7 @@ class BuildInputTests(unittest.TestCase):
 
     def test_installed_header_shadow_is_not_accepted(self):
         source, prefix, build = self.root / "source", self.root / "prefix", self.root / "build"
-        names = ["version.h", "ffversion.h", *[f"fixture{i}.h" for i in range(97)], "avconfig.h"]
+        names = ["version.h", "ffversion.h", *[f"fixture{i}.h" for i in range(96)], "avconfig.h"]
         for name in names:
             original = (build if name in ("avconfig.h", "ffversion.h") else source) / "libavutil" / name
             installed = prefix / "include/libavutil" / name

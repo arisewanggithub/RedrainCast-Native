@@ -1,7 +1,6 @@
 """Keyed Android static-library builds using installed Linux or Windows NDK tools."""
 
 import argparse
-import hashlib
 import json
 import os
 import shlex
@@ -12,9 +11,9 @@ import tarfile
 import urllib.request
 from pathlib import Path
 
-from common import MODULES, ROOT, SPEC, android_spec, json_sha256, ndk_revision, require, sha256
+from common import MODULES, ROOT, SPEC, json_sha256, ndk_revision, require, sha256
 from common import source_identity, verify_archive, verify_config, verify_load_alignment
-from common import verify_patch_inputs, verify_patched_sources, verify_smoke, verify_swr_contract, write_json
+from common import verify_upstream_sources, verify_smoke, verify_swr_contract, write_json
 
 WORK = Path("/tmp/redrain-ffmpeg")
 
@@ -130,20 +129,6 @@ def config_hashes(build):
             ("config.h", "config_components.h", "ffbuild/config.mak")}
 
 
-def pin_generated_build_identity(source, spec):
-    path = source / "libswresample/redrain_build_identity.h"
-    expected = (f'#define REDRAIN_SWR_PATCH_SHA256 "{spec["instrumentation"]["patch_sha256"]}"'
-                "\r\n").encode("ascii")
-    require(hashlib.sha256(expected).hexdigest() ==
-            spec["instrumentation"]["patched_sources"]["redrain_build_identity.h"],
-            "Generated build identity pin mismatch")
-    actual = path.read_bytes()
-    require(actual in (expected, expected.replace(b"\r\n", b"\n")),
-            "Unexpected generated build identity body")
-    if actual != expected:
-        path.write_bytes(expected)
-
-
 def verify_resume(build, receipt, plan):
     require(receipt["configure_key"] == plan["configure_key"], "Configured input key mismatch")
     require(receipt["natural_exit_code"] == 0, "No successful configure receipt")
@@ -162,7 +147,7 @@ def configure(source, build, plan, work, env):
 
 def verify_installed_headers(prefix, source, build):
     headers = [p for module in MODULES for p in (prefix / "include" / f"lib{module}").glob("*.h")]
-    require(len(headers) == 100, "Incomplete or extra installed public headers")
+    require(len(headers) == 99, "Incomplete or extra installed public headers")
     for header in headers:
         relative = Path(header.parent.name) / header.name
         original = (build if relative in (Path("libavutil/avconfig.h"),
@@ -182,15 +167,12 @@ def main():
     parser.add_argument("--expect-key")
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--qualified-candidate", action="store_true")
     args = parser.parse_args()
     require(args.jobs > 0, "Jobs must be positive")
-    spec = android_spec(args.qualified_candidate)
-    work = (args.work or (Path("/tmp/redrain-ffmpeg-swr-candidate")
-                         if args.qualified_candidate else WORK)).resolve()
+    spec = SPEC
+    work = (args.work or WORK).resolve()
     require(os.name != "nt" or (args.work and args.ndk and args.source_archive),
             "Windows builds require explicit private --work, installed --ndk and cached --source-archive")
-    verify_patch_inputs(spec)
     if args.source_archive:
         require(sha256(args.source_archive) == spec["source_sha256"], "Cached source SHA256 mismatch")
     plan = build_plan(args.abi, args.ndk or work / "ndk", work, spec, bash=args.bash)
@@ -218,7 +200,7 @@ def main():
                 "Resume cannot change source/toolchain contract")
         require(sha256(work / f"ffmpeg-{spec['source_version']}.tar.xz") == spec["source_sha256"],
                 "Retained source archive changed")
-        verify_patched_sources(source, spec)
+        verify_upstream_sources(source)
         if configured.is_file():
             verify_resume(build, json.loads(configured.read_text()), plan)
         else:
@@ -232,7 +214,7 @@ def main():
             actual = {p.relative_to(stage).as_posix(): sha256(p) for p in stage.rglob("*")
                       if p.is_file() and p.name != "manifest.json"}
             require(actual == metadata["files"], "Completed stage integrity mismatch")
-            verify_swr_contract(stage, spec)
+            verify_swr_contract(stage)
             print(json.dumps({"abi": args.abi, "source_key": plan["source_key"], "reused_complete_stage": True}))
             return
     else:
@@ -246,9 +228,7 @@ def main():
         require(sha256(tarball) == spec["source_sha256"], "FFmpeg source SHA256 mismatch")
         with tarfile.open(tarball) as archive:
             archive.extractall(work, filter="data")
-        run([sys.executable, ROOT / "third_party/ffmpeg-provenance/instrument.py", source], work, env)
-        pin_generated_build_identity(source, spec)
-        verify_patched_sources(source, spec)
+        verify_upstream_sources(source)
         if build != source:
             build.mkdir()
         configure(source, build, plan, work, env)
@@ -258,16 +238,14 @@ def main():
     run([make, "install-libavutil-headers", "install-libswresample-headers",
          "install-libavutil-static", "install-libswresample-static"], work, env, build)
     prefix = Path(plan["prefix"])
-    shutil.copyfile(source / "libswresample/redrain_provenance.h",
-                    prefix / "include/libswresample/redrain_provenance.h")
     counts = {module: verify_archive(prefix / "lib" / f"lib{module}.a",
                                      spec["abis"][args.abi]["machine"]) for module in MODULES}
     require((prefix / "include/libavutil/avconfig.h").is_file(), "Missing installed avconfig.h")
     verify_installed_headers(prefix, source, build)
-    verify_swr_contract(prefix, spec)
+    verify_swr_contract(prefix)
     smoke = work / "test.so"
     result, smoke_receipt = run([
-        *plan["cc"], "-shared", "-fPIC", "-DREDRAIN_SWR_CANDIDATE=1",
+        *plan["cc"], "-shared", "-fPIC",
         "-I", prefix / "include", ROOT / "tests/smoke.c", "-Wl,--whole-archive",
         prefix / "lib/libswresample.a", prefix / "lib/libavutil.a",
         "-Wl,--no-whole-archive", "-lm", "-Wl,--no-undefined",
@@ -296,7 +274,7 @@ def main():
     for name in ("LICENSE.md", "CREDITS"):
         shutil.copyfile(source / name, licenses / name)
     smoke_record = {**smoke_receipt, "whole_archive": True, "no_undefined": True,
-                    "load_alignments": alignments, "defined_support_functions": exports, "sha256": sha256(smoke)}
+                    "load_alignments": alignments, "defined_swr_functions": exports, "sha256": sha256(smoke)}
     write_json(config_dir / "producer-smoke.json", smoke_record)
     metadata = {
         "abi": args.abi, "api": spec["api"], "ndk": spec["ndk"], "stl": "none", "static": True,
@@ -304,7 +282,7 @@ def main():
         "host": plan["host"], "work": plan["work"],
         "helper_inputs": plan["helpers"], "toolchain": plan["toolchain"],
         "configure_arguments": plan["configure_arguments"], "config_files": config_hashes(build),
-        "patched_source_inputs": verify_patched_sources(source, spec),
+        "upstream_source_inputs": verify_upstream_sources(source),
         "elf_machine": spec["abis"][args.abi]["machine"], "compiler": compiler.stdout.splitlines()[0],
         "smoke": smoke_record, "object_counts": counts,
         "files": {p.relative_to(stage).as_posix(): sha256(p) for p in sorted(stage.rglob("*")) if p.is_file()},
